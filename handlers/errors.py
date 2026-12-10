@@ -36,7 +36,9 @@ async def global_error_handler(event: ErrorEvent, session: AsyncSession | None =
         logger.warning("Invalid Telegram request for %s: %s", event_type, exception)
         return
     if isinstance(exception, (TelegramNetworkError, TelegramServerError, TimeoutError)):
-        logger.warning("Temporary transport failure for %s: %s", event_type, exception, exc_info=True)
+        # Transient network hiccups (connection reset, timeout, 5xx) are expected:
+        # one line is enough, a full aiohttp/asyncio traceback is just log noise.
+        logger.warning("Temporary transport failure for %s: %s", event_type, exception)
     elif isinstance(exception, SQLAlchemyError):
         logger.error("Database failure while handling %s", event_type, exc_info=True)
     elif isinstance(exception, (OSError, ConnectionError)):

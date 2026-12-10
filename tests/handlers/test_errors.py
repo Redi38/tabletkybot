@@ -7,7 +7,13 @@ delivery, language fallback, and swallowing delivery failures.
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+)
 from aiogram.types import InaccessibleMessage, Message
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -97,6 +103,27 @@ class TestNotifyingExceptions:
 
         await global_error_handler(event, db_session)
 
+        message.answer.assert_awaited_once()
+
+
+class TestTransportFailureLogging:
+    """Telegram network errors are transient: they must be logged as a
+    single warning line without a traceback, and the user is still notified."""
+
+    async def test_network_error_logs_one_line_without_traceback(self, db_session, caplog):
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        message = _fake_message(user_id=1)
+        error = TelegramNetworkError(method=MagicMock(), message="ClientConnectorError: Connection reset by peer")
+        event = _fake_event(error, message=message)
+
+        with caplog.at_level("WARNING", logger="handlers.errors"):
+            await global_error_handler(event, db_session)
+
+        records = [r for r in caplog.records if r.name == "handlers.errors"]
+        assert len(records) == 1
+        assert records[0].levelname == "WARNING"
+        assert records[0].exc_info is None
+        assert "Connection reset by peer" in records[0].getMessage()
         message.answer.assert_awaited_once()
 
 
