@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database import crud
 from locales.texts import data_lang, get_text
+from services.dates import total_doses
 from services.scheduler import add_reminders_for_medicine
 
 from .states import ExtendMedicine
@@ -48,7 +49,8 @@ async def extend_course_save(
         return
 
     schedules_count = len(medicine.schedules) if medicine.schedules else 1
-    await crud.update_medicine_field(session, medicine_id, "course_duration", days * schedules_count)
+    doses = total_doses(days, medicine.interval_days or 1, schedules_count)
+    await crud.update_medicine_field(session, medicine_id, "course_duration", doses)
     await crud.update_medicine_field(session, medicine_id, "is_active", True)
 
     tz = await crud.get_user_timezone(session, message.from_user.id)

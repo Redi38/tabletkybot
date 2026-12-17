@@ -4,6 +4,10 @@ Tests for services/scheduler/jobs/sync.py: adding per-medicine cron jobs
 and the in-memory APScheduler job queue.
 """
 
+from datetime import date, datetime
+
+from apscheduler.triggers.cron import CronTrigger
+
 from database.models import Medicine, MedicineSchedule
 from services.scheduler import jobs as scheduler_jobs_module
 
@@ -392,3 +396,81 @@ class TestSyncSingleReminder:
         await scheduler_jobs_module.sync_single_reminder(mock_bot, _FakeSessionFactory(db_session), 404, "edit")
 
         assert scheduler_jobs_module.scheduler.get_job("med_404_1") is None
+
+
+class TestIntervalReminders:
+    """Every-N-days courses keep a daily cron (DST-safe); the job decides per day whether it is an intake day."""
+
+    def _medicine(self, interval_days, anchor=date(2026, 1, 1), times=("09:00",)):
+        medicine = Medicine(
+            id=7,
+            user_id=100,
+            name="Vitamin D",
+            dosage="1",
+            course_duration=5,
+            is_active=True,
+            interval_days=interval_days,
+            interval_anchor=anchor,
+        )
+        medicine.schedules = [
+            MedicineSchedule(id=idx + 1, medicine_id=7, scheduled_time=t) for idx, t in enumerate(times)
+        ]
+        return medicine
+
+    def _job(self):
+        return scheduler_jobs_module.scheduler.get_job("med_7_1")
+
+    def test_every_n_days_medicine_still_uses_a_daily_cron(self, mock_redis, mock_bot):
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, self._medicine(3), "Europe/Kyiv", chat_id=100)
+
+        assert isinstance(self._job().trigger, CronTrigger)
+
+    def test_job_carries_interval_and_anchor(self, mock_redis, mock_bot):
+        scheduler_jobs_module.add_reminders_for_medicine(
+            mock_bot, self._medicine(3, anchor=date(2026, 1, 1)), "Europe/Kyiv", chat_id=100
+        )
+
+        assert self._job().kwargs["interval_days"] == 3
+        assert self._job().kwargs["interval_anchor"] == date(2026, 1, 1)
+
+    def test_daily_medicine_has_no_anchor(self, mock_redis, mock_bot):
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, self._medicine(1), "Europe/Kyiv", chat_id=100)
+
+        assert self._job().kwargs["interval_days"] == 1
+        assert self._job().kwargs["interval_anchor"] is None
+
+    def test_unchanged_settings_leave_the_job_alone(self, mock_redis, mock_bot):
+        medicine = self._medicine(3)
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, medicine, "Europe/Kyiv", chat_id=100)
+        first = self._job()
+
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, medicine, "Europe/Kyiv", chat_id=100)
+
+        assert self._job() is first
+
+    def test_changing_the_interval_updates_the_job(self, mock_redis, mock_bot):
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, self._medicine(3), "Europe/Kyiv", chat_id=100)
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, self._medicine(7), "Europe/Kyiv", chat_id=100)
+        assert self._job().kwargs["interval_days"] == 7
+
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, self._medicine(1), "Europe/Kyiv", chat_id=100)
+        assert self._job().kwargs["interval_days"] == 1
+        assert self._job().kwargs["interval_anchor"] is None
+
+    def test_changing_the_anchor_updates_the_job(self, mock_redis, mock_bot):
+        scheduler_jobs_module.add_reminders_for_medicine(
+            mock_bot, self._medicine(3, anchor=date(2026, 1, 1)), "Europe/Kyiv", chat_id=100
+        )
+        scheduler_jobs_module.add_reminders_for_medicine(
+            mock_bot, self._medicine(3, anchor=date(2026, 1, 2)), "Europe/Kyiv", chat_id=100
+        )
+
+        assert self._job().kwargs["interval_anchor"] == date(2026, 1, 2)
+
+    def test_missing_anchor_falls_back_to_creation_day(self, mock_redis, mock_bot):
+        medicine = self._medicine(3, anchor=None)
+        medicine.created_at = datetime(2026, 2, 10, 15, 0)
+
+        scheduler_jobs_module.add_reminders_for_medicine(mock_bot, medicine, "Europe/Kyiv", chat_id=100)
+
+        assert self._job().kwargs["interval_anchor"] == date(2026, 2, 10)

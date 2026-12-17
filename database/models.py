@@ -63,6 +63,10 @@ class Medicine(Base):
     form: Mapped[str | None] = mapped_column(String(64), nullable=True)
     dosage: Mapped[str] = mapped_column(String(64))
     course_duration: Mapped[int] = mapped_column(Integer, default=0)
+    # Days between intake days: 1 = every day, 3 = every 3rd day, 7 = weekly.
+    interval_days: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    # First intake day of the interval grid (user's local date); only meaningful when interval_days > 1.
+    interval_anchor: Mapped[date | None] = mapped_column(Date, nullable=True, default=None)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     stock_amount: Mapped[int | None] = mapped_column(Integer, nullable=True)
     low_stock_threshold: Mapped[int | None] = mapped_column(Integer, nullable=True)

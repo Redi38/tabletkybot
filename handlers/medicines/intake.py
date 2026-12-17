@@ -6,11 +6,12 @@ ahead of a still-pending reminder later the same day."""
 
 import logging
 import re
+from datetime import timedelta
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database import crud
 from database.models import Medicine
@@ -20,6 +21,7 @@ from services.scheduler import (
     _manual_reminder_today,
     _next_schedule_id_for_today,
     acquire_action_lock,
+    add_reminders_for_medicine,
     cancel_repeat_reminder,
     cancel_repeat_reminders_for_medicine,
     save_stock_alert_pending,
@@ -198,6 +200,53 @@ async def process_medicine_status(call: CallbackQuery, state: FSMContext, sessio
     db_status = "taken" if action == "take" else "skipped"
     result = await crud.record_medicine_taken(session, medicine_id, status=db_status)
     await _send_take_result_followup(msg, lang, medicine_id, str(medicine.name), result, action, call.from_user.id)
+
+
+@router.callback_query(F.data.startswith("postpone_"))
+async def postpone_intake(
+    call: CallbackQuery, session: AsyncSession, bot: Bot, session_factory: async_sessionmaker
+) -> None:
+    """
+    "Move to tomorrow" for every-N-days medicines: closes the reminder without recording a dose
+    and moves the start of the interval grid to tomorrow, so later doses follow from the new day.
+    """
+    await call.answer()
+
+    ctx = await _valid_medicine_ctx_with_schedule(call, session)
+    if not ctx:
+        return
+    msg, lang, medicine_id, schedule_id, medicine = ctx
+
+    if not await acquire_action_lock(call.from_user.id, medicine_id):
+        return
+
+    await cancel_repeat_reminder(call.from_user.id, medicine_id, schedule_id)
+
+    if (medicine.interval_days or 1) <= 1:
+        # Stale button from before the medicine was switched back to daily intake.
+        await _safe_edit_text(msg, get_text(lang, "postpone_not_available"), parse_mode="HTML")
+        return
+
+    tz = await crud.get_user_timezone(session, call.from_user.id)
+    new_start = _local_today(tz) + timedelta(days=1)
+    await crud.update_medicine_field(session, medicine_id, "interval_anchor", new_start)
+    await session.commit()
+
+    refreshed = await crud.get_medicine_by_id(session, medicine_id)
+    if refreshed:
+        add_reminders_for_medicine(
+            bot, refreshed, str(tz), call.from_user.id, lang, is_sync=True, session_factory=session_factory
+        )
+
+    logger.info(
+        f"User {call.from_user.id} (@{call.from_user.username}) postponed medicine '{medicine.name}' "
+        f"(id={medicine_id}) to {new_start.isoformat()} — interval grid restarted"
+    )
+    await _safe_edit_text(
+        msg,
+        get_text(lang, "med_postponed", name=str(medicine.name), date=new_start.strftime("%d.%m")),
+        parse_mode="HTML",
+    )
 
 
 # ── Mark as taken now (self-service, no reminder involved) ───────────────

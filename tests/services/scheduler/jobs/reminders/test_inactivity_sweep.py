@@ -14,7 +14,7 @@ from services.scheduler.jobs.reminders.utils import _MAX_UNACKNOWLEDGED_DAYS
 from tests.services.scheduler.jobs.reminders._helpers import _FakeSessionFactory
 
 
-async def _make_stale_medicine(db_session, days_old: int):
+async def _make_stale_medicine(db_session, days_old: int, interval_days: int = 1):
     from database import crud
     from database.models import Medicine
 
@@ -26,6 +26,7 @@ async def _make_stale_medicine(db_session, days_old: int):
         form="tablet",
         dosage="200mg",
         course_duration=5,
+        interval_days=interval_days,
         created_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days_old),
     )
     db_session.add(medicine)
@@ -79,3 +80,24 @@ class TestSweepInactiveMedicines:
 
         assert archived_count == 0
         mock_bot.send_message.assert_not_awaited()
+
+
+class TestSweepRespectsInterval:
+    async def test_weekly_medicine_is_not_archived_between_doses(self, mock_redis, mock_bot, db_session):
+        from database import crud
+
+        medicine = await _make_stale_medicine(db_session, days_old=_MAX_UNACKNOWLEDGED_DAYS + 1, interval_days=7)
+
+        archived_count = await scheduler_jobs_module.sweep_inactive_medicines(mock_bot, _FakeSessionFactory(db_session))
+
+        assert archived_count == 0
+        refreshed = await crud.get_user_medicines(db_session, 100, active_only=False)
+        assert refreshed[0].id == medicine.id
+        assert refreshed[0].is_active is True
+
+    async def test_weekly_medicine_is_archived_once_well_past_the_limit(self, mock_redis, mock_bot, db_session):
+        await _make_stale_medicine(db_session, days_old=_MAX_UNACKNOWLEDGED_DAYS + 7, interval_days=7)
+
+        archived_count = await scheduler_jobs_module.sweep_inactive_medicines(mock_bot, _FakeSessionFactory(db_session))
+
+        assert archived_count == 1

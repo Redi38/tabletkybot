@@ -4,7 +4,12 @@ Tests for services/scheduler/jobs/reminders.py: send_reminder()'s manual
 "disable repeat reminders" user setting toggle.
 """
 
+from datetime import timedelta
+
+import pytest
+
 from services.scheduler import jobs as scheduler_jobs_module
+from services.scheduler.jobs.reminders.utils import _is_intake_day
 from tests.services.scheduler.jobs.reminders._helpers import _FakeSessionFactory
 
 
@@ -149,3 +154,95 @@ class TestSendReminderRepeatEnabledToggle:
         # The reminder itself must still be sent — only the hourly repeat is skipped.
         mock_bot.send_message.assert_awaited_once()
         assert scheduler_jobs_module.scheduler.get_job("repeat_1_0_100") is None
+
+
+class TestEveryNDaysIntakeDays:
+    @pytest.mark.parametrize(
+        ("offset_days", "expected"),
+        [(0, True), (1, False), (2, False), (3, True), (6, True), (7, False), (-3, False)],
+    )
+    def test_is_intake_day_every_3_days(self, offset_days, expected):
+        today = scheduler_jobs_module._local_today("Europe/Kyiv")
+        anchor = today - timedelta(days=offset_days)
+        assert _is_intake_day(3, anchor, today) is expected
+
+    def test_daily_and_missing_anchor_always_due(self):
+        today = scheduler_jobs_module._local_today("Europe/Kyiv")
+        assert _is_intake_day(1, today - timedelta(days=5), today) is True
+        assert _is_intake_day(3, None, today) is True
+
+    async def _fire(self, mock_bot, anchor_offset_days, interval_days=3, is_manual=False):
+        today = scheduler_jobs_module._local_today("Europe/Kyiv")
+        await scheduler_jobs_module.send_reminder(
+            bot=mock_bot,
+            medicine_id=42,
+            medicine_name="Vitamin D",
+            chat_id=1,
+            course_duration=5,
+            language="en",
+            timezone="Europe/Kyiv",
+            is_manual=is_manual,
+            schedule_id=1,
+            interval_days=interval_days,
+            interval_anchor=today - timedelta(days=anchor_offset_days),
+        )
+
+    async def test_sends_on_an_intake_day(self, mock_redis, mock_bot):
+        await self._fire(mock_bot, anchor_offset_days=6)
+
+        mock_bot.send_message.assert_awaited_once()
+
+    async def test_stays_silent_between_intake_days(self, mock_redis, mock_bot):
+        await self._fire(mock_bot, anchor_offset_days=4)
+
+        mock_bot.send_message.assert_not_awaited()
+
+    async def test_manual_send_ignores_the_grid(self, mock_redis, mock_bot):
+        await self._fire(mock_bot, anchor_offset_days=4, is_manual=True)
+
+        mock_bot.send_message.assert_awaited_once()
+
+    async def test_nothing_sent_before_the_anchor_day(self, mock_redis, mock_bot):
+        await self._fire(mock_bot, anchor_offset_days=-3)
+
+        mock_bot.send_message.assert_not_awaited()
+
+
+class TestPostponeButtonOnReminders:
+    async def _fire(self, mock_bot, db_session, interval_days):
+        from database import crud
+
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        medicine = await crud.add_medicine(
+            db_session,
+            user_id=1,
+            name="Vitamin D",
+            form="capsules",
+            dosage="1",
+            schedules_list=["16:00"],
+            course_duration=5,
+            interval_days=interval_days,
+            interval_anchor=scheduler_jobs_module._local_today("Europe/Kyiv") if interval_days > 1 else None,
+        )
+        await db_session.commit()
+        await scheduler_jobs_module.send_reminder(
+            bot=mock_bot,
+            medicine_id=medicine.id,
+            medicine_name="Vitamin D",
+            chat_id=1,
+            course_duration=5,
+            language="en",
+            timezone="Europe/Kyiv",
+            schedule_id=medicine.schedules[0].id,
+            session_factory=_FakeSessionFactory(db_session),
+            interval_days=interval_days,
+            interval_anchor=scheduler_jobs_module._local_today("Europe/Kyiv"),
+        )
+        kb = mock_bot.send_message.call_args.kwargs["reply_markup"]
+        return [button.callback_data.split("_")[0] for row in kb.inline_keyboard for button in row]
+
+    async def test_every_n_days_reminder_offers_postpone(self, mock_redis, mock_bot, db_session):
+        assert await self._fire(mock_bot, db_session, interval_days=7) == ["take", "skip", "postpone"]
+
+    async def test_daily_reminder_does_not(self, mock_redis, mock_bot, db_session):
+        assert await self._fire(mock_bot, db_session, interval_days=1) == ["take", "skip"]

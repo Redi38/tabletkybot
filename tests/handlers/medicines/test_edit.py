@@ -52,7 +52,7 @@ def _fake_call(user_id: int, data: str):
     return call, message
 
 
-async def _add_medicine(db_session, user_id=1, schedule_times=("09:00",), stock_amount=None):
+async def _add_medicine(db_session, user_id=1, schedule_times=("09:00",), stock_amount=None, interval_days=1):
     await crud.get_or_create_user(db_session, user_id, "tester", "Test User")
     medicine = await crud.add_medicine(
         db_session,
@@ -63,6 +63,7 @@ async def _add_medicine(db_session, user_id=1, schedule_times=("09:00",), stock_
         schedules_list=list(schedule_times),
         course_duration=5,
         stock_amount=stock_amount,
+        interval_days=interval_days,
     )
     await db_session.commit()
     return medicine
@@ -230,6 +231,51 @@ class TestEditFieldSave:
 
         refreshed = await crud.get_medicine_by_id(db_session, medicine.id)
         assert refreshed.course_duration == 14  # 7 days * 2 doses/day
+
+    async def test_course_duration_accounts_for_interval(self, db_session, mock_redis, mock_bot):
+        medicine = await _add_medicine(db_session, schedule_times=("09:00",), interval_days=7)
+        message = _fake_message("30", user_id=1)  # 30 days, weekly -> days 0, 7, 14, 21, 28
+        state = _FakeState(data={"medicine_id": medicine.id, "field": "course_duration", "lang": "en"})
+
+        await edit_field_save(message, state, db_session, mock_bot, MagicMock())
+
+        refreshed = await crud.get_medicine_by_id(db_session, medicine.id)
+        assert refreshed.course_duration == 5
+
+    async def test_interval_days_saved_with_anchor(self, db_session, mock_redis, mock_bot):
+        medicine = await _add_medicine(db_session)
+        message = _fake_message("3", user_id=1)
+        state = _FakeState(data={"medicine_id": medicine.id, "field": "interval_days", "lang": "en"})
+
+        await edit_field_save(message, state, db_session, mock_bot, MagicMock())
+
+        refreshed = await crud.get_medicine_by_id(db_session, medicine.id)
+        assert refreshed.interval_days == 3
+        assert refreshed.interval_anchor is not None
+        assert refreshed.course_duration == 5  # remaining doses are untouched
+
+    async def test_interval_back_to_daily_clears_anchor(self, db_session, mock_redis, mock_bot):
+        medicine = await _add_medicine(db_session, interval_days=3)
+        message = _fake_message("1", user_id=1)
+        state = _FakeState(data={"medicine_id": medicine.id, "field": "interval_days", "lang": "en"})
+
+        await edit_field_save(message, state, db_session, mock_bot, MagicMock())
+
+        refreshed = await crud.get_medicine_by_id(db_session, medicine.id)
+        assert refreshed.interval_days == 1
+        assert refreshed.interval_anchor is None
+
+    async def test_invalid_interval_shows_error_without_saving(self, db_session, mock_redis, mock_bot):
+        medicine = await _add_medicine(db_session)
+        for text in ("0", "61", "abc"):
+            message = _fake_message(text, user_id=1)
+            state = _FakeState(data={"medicine_id": medicine.id, "field": "interval_days", "lang": "en"})
+
+            await edit_field_save(message, state, db_session, mock_bot, MagicMock())
+
+            refreshed = await crud.get_medicine_by_id(db_session, medicine.id)
+            assert refreshed.interval_days == 1
+            message.answer.assert_awaited_once()
 
     async def test_invalid_stock_amount_shows_error(self, db_session, mock_redis, mock_bot):
         medicine = await _add_medicine(db_session, stock_amount=30)

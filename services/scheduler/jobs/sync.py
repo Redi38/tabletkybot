@@ -4,6 +4,7 @@ database and the in-memory job queue.
 """
 
 import logging
+from datetime import date, datetime
 
 from aiogram import Bot
 from apscheduler.triggers.cron import CronTrigger
@@ -28,6 +29,28 @@ def _cron_field_value(trigger: CronTrigger, field_name: str) -> int | None:
             except TypeError, ValueError:
                 return None
     return None
+
+
+def _effective_anchor(medicine: Medicine) -> date | None:
+    """First intake day of an every-N-days course (None for daily medicines)."""
+    if (medicine.interval_days or 1) <= 1:
+        return None
+    if medicine.interval_anchor is not None:
+        return medicine.interval_anchor
+    # Courses created before the anchor existed: the creation day is the best known first intake day.
+    return (medicine.created_at or datetime.now()).date()
+
+
+def _job_matches(job, medicine: Medicine, hour: int, minute: int) -> bool:
+    """True when an existing job already has this slot's time and the medicine's current interval settings."""
+    trigger = job.trigger
+    return (
+        isinstance(trigger, CronTrigger)
+        and _cron_field_value(trigger, "hour") == hour
+        and _cron_field_value(trigger, "minute") == minute
+        and job.kwargs.get("interval_days", 1) == (medicine.interval_days or 1)
+        and job.kwargs.get("interval_anchor") == _effective_anchor(medicine)
+    )
 
 
 def add_reminders_for_medicine(
@@ -63,12 +86,7 @@ def add_reminders_for_medicine(
 
             existing = scheduler.get_job(job_id)
             if existing is not None:
-                trigger = existing.trigger
-                if (
-                    isinstance(trigger, CronTrigger)
-                    and _cron_field_value(trigger, "hour") == hour
-                    and _cron_field_value(trigger, "minute") == minute
-                ):
+                if _job_matches(existing, medicine, hour, minute):
                     count += 1
                     continue
 
@@ -86,6 +104,8 @@ def add_reminders_for_medicine(
                     "medicine_name": medicine.name,
                     "chat_id": chat_id,
                     "course_duration": medicine.course_duration,
+                    "interval_days": medicine.interval_days or 1,
+                    "interval_anchor": _effective_anchor(medicine),
                     "language": language,
                     "timezone": timezone,
                     "schedule_id": sched.id,
@@ -225,6 +245,8 @@ async def sync_single_reminder(bot: Bot, session_factory: async_sessionmaker, me
             medicine_name=med.name,
             chat_id=user.id,
             course_duration=med.course_duration,
+            interval_days=med.interval_days or 1,
+            interval_anchor=_effective_anchor(med),
             language=user_lang(user),
             timezone=user.timezone or "Europe/Kyiv",
             is_manual=True,

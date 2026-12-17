@@ -9,12 +9,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database import crud
 from locales.texts import data_lang, get_lang, get_text
+from services.dates import first_intake_date, total_doses
 from services.geo_service import format_timezone_display, resolve_timezone_from_place
 from services.scheduler import add_reminders_for_medicine
 
-from .keyboards import medicine_menu_kb, track_stock_kb
+from .keyboards import interval_kb, medicine_menu_kb, track_stock_kb
 from .states import AddMedicine
-from .utils import _base_ctx, parse_int, parse_times
+from .utils import MAX_INTERVAL_DAYS, _base_ctx, interval_label, parse_int, parse_times
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -58,6 +59,39 @@ async def add_dosage(message: Message, state: FSMContext) -> None:
         return
     lang = await get_lang(state)
     await state.update_data(dosage=message.text.strip())
+    await message.answer(get_text(lang, "add_interval"), reply_markup=interval_kb(lang), parse_mode="HTML")
+    await state.set_state(AddMedicine.interval)
+
+
+@router.callback_query(AddMedicine.interval, F.data.startswith("interval_"))
+async def add_interval(call: CallbackQuery, state: FSMContext, session: AsyncSession) -> None:
+    ctx = await _base_ctx(call, session)
+    if not ctx or not call.data:
+        return
+    msg, lang = ctx
+    choice = str(call.data).removeprefix("interval_")
+    if choice == "other":
+        await msg.edit_text(get_text(lang, "add_interval_custom", max=MAX_INTERVAL_DAYS), parse_mode="HTML")
+        await state.set_state(AddMedicine.interval_custom)
+        return
+    days = parse_int(choice)
+    if days is None or not 1 <= days <= MAX_INTERVAL_DAYS:
+        return
+    await state.update_data(interval_days=days)
+    await msg.edit_text(get_text(lang, "add_time"), parse_mode="HTML")
+    await state.set_state(AddMedicine.time)
+
+
+@router.message(AddMedicine.interval_custom)
+async def add_interval_custom(message: Message, state: FSMContext) -> None:
+    if not message.text:
+        return
+    lang = await get_lang(state)
+    days = parse_int(message.text.strip())
+    if days is None or not 1 <= days <= MAX_INTERVAL_DAYS:
+        await message.answer(get_text(lang, "err_interval", max=MAX_INTERVAL_DAYS), parse_mode="HTML")
+        return
+    await state.update_data(interval_days=days)
     await message.answer(get_text(lang, "add_time"), parse_mode="HTML")
     await state.set_state(AddMedicine.time)
 
@@ -182,7 +216,9 @@ async def _save_new_medicine(
 ) -> None:
     data = await state.get_data()
     user_id = message.chat.id
-    total_doses = data["duration"] * len(data["time"])
+    interval_days = data.get("interval_days", 1)
+    doses = total_doses(data["duration"], interval_days, len(data["time"]))
+    interval_anchor = first_intake_date(data["time"], data["timezone"]) if interval_days > 1 else None
 
     medicine = await crud.add_medicine(
         session=session,
@@ -191,9 +227,11 @@ async def _save_new_medicine(
         form=data["form"],
         dosage=data["dosage"],
         schedules_list=data["time"],
-        course_duration=total_doses,
+        course_duration=doses,
         stock_amount=stock_amount,
         low_stock_threshold=threshold,
+        interval_days=interval_days,
+        interval_anchor=interval_anchor,
     )
     if not medicine:
         return
@@ -203,10 +241,14 @@ async def _save_new_medicine(
     times_str = ", ".join(data["time"])
     username = message.from_user.username if message.from_user else None
     logger.info(
-        f"User {user_id} (@{username}) added medicine '{medicine.name}' (id={medicine.id}), schedule={times_str}"
+        f"User {user_id} (@{username}) added medicine '{medicine.name}' (id={medicine.id}), "
+        f"schedule={times_str}, every {interval_days} day(s)"
     )
+    added_text = get_text(lang, "med_added", name=str(medicine.name), time=times_str, duration=str(data["duration"]))
+    if interval_days > 1:
+        added_text += get_text(lang, "med_added_interval", interval=interval_label(lang, interval_days))
     await message.answer(
-        get_text(lang, "med_added", name=str(medicine.name), time=times_str, duration=str(data["duration"])),
+        added_text,
         parse_mode="HTML",
         reply_markup=medicine_menu_kb(lang),
     )

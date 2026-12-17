@@ -9,7 +9,7 @@ the medicine instead of sending a normal dose reminder).
 """
 
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from datetime import timezone as dt_timezone
 
 from aiogram import Bot
@@ -28,12 +28,13 @@ from ...redis_state import (
 from ..core import _repeat_job_id, scheduler
 from .remove import remove_reminders
 from .utils import (
-    _MAX_UNACKNOWLEDGED_DAYS,
     _handle_user_blocked,
+    _is_intake_day,
     _local_today,
     _manual_reminder_today,
     _unacknowledged_duration,
     get_reminder_keyboard,
+    inactivity_limit_days,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,7 +90,13 @@ async def send_reminder(
     is_manual: bool = False,
     schedule_id: int | None = None,
     session_factory: async_sessionmaker | None = None,
+    interval_days: int = 1,
+    interval_anchor: date | None = None,
 ) -> None:
+    # ── Every-N-days courses: the cron job fires daily, only intake days send ──
+    if not is_manual and not _is_intake_day(interval_days, interval_anchor, _local_today(timezone)):
+        return
+
     # ── Blocked-user fast path ──────────────────────────────────────────
     # If we already know (from a previous my_chat_member update, or a
     # previous send that hit TelegramForbiddenError below) that this user
@@ -155,7 +162,7 @@ async def send_reminder(
         existing_pending = await _get_pending_reminder(chat_id, medicine_id, schedule_id)
         if existing_pending:
             duration = _unacknowledged_duration(existing_pending, datetime.now(dt_timezone.utc))
-            if duration is not None and duration.days >= _MAX_UNACKNOWLEDGED_DAYS:
+            if duration is not None and duration.days >= inactivity_limit_days(interval_days):
                 await _archive_for_inactivity(
                     bot, chat_id, medicine_id, medicine_name, language, duration.days, session_factory
                 )
@@ -169,6 +176,7 @@ async def send_reminder(
             medicine = await crud.get_medicine_by_id(session, medicine_id)
             if medicine is not None:
                 course_duration = medicine.course_duration
+                interval_days = medicine.interval_days or 1
 
     today = _local_today(timezone)
 
@@ -187,7 +195,7 @@ async def send_reminder(
         sent = await bot.send_message(
             chat_id=chat_id,
             text=get_text(language, "remind_text", name=medicine_name, days=course_duration),
-            reply_markup=get_reminder_keyboard(medicine_id, schedule_id, language),
+            reply_markup=get_reminder_keyboard(medicine_id, schedule_id, language, postpone=interval_days > 1),
             parse_mode="HTML",
         )
         logger.info(f"Reminder sent to user {chat_id} for {medicine_name}")
@@ -250,6 +258,7 @@ async def send_repeat_reminder(
     getting lost among old repeats.
     """
     repeat_job_id = _repeat_job_id(medicine_id, schedule_id, chat_id)
+    interval_days = 1
 
     if session_factory is not None:
         from database import crud
@@ -280,8 +289,13 @@ async def send_repeat_reminder(
     # path instead of the daily one — catches users who do have repeat
     # reminders enabled well before the next day's dose would.
     if session_factory is not None:
+        from database import crud
+
+        async with session_factory() as session:
+            medicine = await crud.get_medicine_by_id(session, medicine_id)
+        interval_days = (medicine.interval_days if medicine else 1) or 1
         duration = _unacknowledged_duration(pending, datetime.now(dt_timezone.utc))
-        if duration is not None and duration.days >= _MAX_UNACKNOWLEDGED_DAYS:
+        if duration is not None and duration.days >= inactivity_limit_days(interval_days):
             try:
                 scheduler.remove_job(repeat_job_id)
             except Exception:
@@ -303,7 +317,7 @@ async def send_repeat_reminder(
         sent = await bot.send_message(
             chat_id=chat_id,
             text=get_text(language, "remind_repeat_text", name=medicine_name),
-            reply_markup=get_reminder_keyboard(medicine_id, schedule_id, language),
+            reply_markup=get_reminder_keyboard(medicine_id, schedule_id, language, postpone=interval_days > 1),
             parse_mode="HTML",
         )
         await _save_pending_reminder(

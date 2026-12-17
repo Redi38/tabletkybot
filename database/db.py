@@ -12,9 +12,16 @@ def _create_tables(sync_conn: Connection) -> None:
 
 def _add_missing_columns(sync_conn: Connection) -> None:
     """create_all() never alters existing tables; add columns introduced after first deploy."""
-    columns = {c["name"] for c in inspect(sync_conn).get_columns("prescriptions")}
+    inspector = inspect(sync_conn)
+    columns = {c["name"] for c in inspector.get_columns("prescriptions")}
     if "last_reminder_message_id" not in columns:
         sync_conn.execute(text("ALTER TABLE prescriptions ADD COLUMN last_reminder_message_id BIGINT"))
+
+    medicine_columns = {c["name"] for c in inspector.get_columns("medicines")}
+    if "interval_days" not in medicine_columns:
+        sync_conn.execute(text("ALTER TABLE medicines ADD COLUMN interval_days INTEGER NOT NULL DEFAULT 1"))
+    if "interval_anchor" not in medicine_columns:
+        sync_conn.execute(text("ALTER TABLE medicines ADD COLUMN interval_anchor DATE"))
 
 
 async def init_db(database_url: str) -> async_sessionmaker:

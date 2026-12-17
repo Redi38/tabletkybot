@@ -21,7 +21,7 @@ A production-ready Telegram bot for medication schedule and prescription managem
 
 ## Features
 
-- **Medication Management** — add, edit (name, dosage, intake time, course length, stock, low-stock threshold), extend, archive, and delete medication schedules with timezone-aware reminders and stock tracking (low-stock alerts, restock flow)
+- **Medication Management** — add, edit (name, dosage, intake time, how often — every day / every N days / weekly, course length, stock, low-stock threshold), extend, archive, and delete medication schedules with timezone-aware reminders and stock tracking (low-stock alerts, restock flow)
 - **Prescription Management** — track prescriptions with expiration dates, allowed quantities, partial-purchase tracking, expiry reminders sent twice daily (06:00 and 15:00 UTC) until the prescription is marked purchased, and auto-archiving of expired prescriptions
 - **Smart, Persistent Reminders** — APScheduler-based notifications with hourly follow-ups for unacknowledged intakes, a per-user repeat-reminders on/off toggle, and misfire grace handling; pending reminders survive container restarts via Redis, preserving the original hourly cadence instead of resetting it
 - **Geo-Based Timezone Setup** — users type their city and country and the bot resolves the IANA timezone automatically (geopy + timezonefinder), rescheduling all reminders instantly
@@ -204,10 +204,10 @@ BACKUP_S3_REGION=eu-frankfurt-1
 | Registration | `/start` → Settings ⚙️ | Language selection (UA/EN/RU), name and timezone setup |
 | Set timezone | 👤 Settings → 🌍 Change Timezone → type city, country | Geopy + timezonefinder resolve the IANA zone; all reminders reschedule instantly |
 | Add medication | 💊 Medicines → ➕ Add | Time validation, scheduler starts, optional stock tracking |
-| Edit medication | 💊 Medicines → pick one → ✏️ | Change name, dosage, times, course length, stock, or low-stock threshold individually |
+| Edit medication | 💊 Medicines → pick one → ✏️ | Change name, dosage, times, frequency (every N days), course length, stock, or low-stock threshold individually |
 | Toggle repeat reminders | 👤 Settings → 🔁 Repeat reminders | Turns hourly follow-up nudges for missed doses on/off per user |
 | Add prescription | 📝 Prescriptions → ➕ Add | Validity period, allowed quantity, expiry reminder configured |
-| Reminder received | Wait for scheduled time | Message with ✅ Taken / ⏭️ Skip buttons; hourly follow-ups until acknowledged (if enabled), even across bot restarts |
+| Reminder received | Wait for scheduled time | Message with ✅ Taken / ⏭️ Skip buttons (plus 📅 Move to tomorrow for every-N-days medicines); hourly follow-ups until acknowledged (if enabled), even across bot restarts |
 | Mark prescription purchased | 📝 Prescriptions → Mark bought | Purchased quantity updated, optional stock top-up for the linked medicine |
 | Admin change | Edit via web panel | Bot scheduler syncs instantly via internal webhook |
 | Export data | 📤 Reports | Styled `.xlsx` / `.csv` with full medication history and adherence stats |

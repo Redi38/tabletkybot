@@ -9,11 +9,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from database import crud
 from locales.texts import data_lang, get_text
+from services.dates import first_intake_date, total_doses
 from services.scheduler import add_reminders_for_medicine
 
 from .keyboards import medicine_menu_kb
 from .states import EditMedicine
-from .utils import _valid_medicine_ctx, parse_int, parse_times
+from .utils import MAX_INTERVAL_DAYS, _valid_medicine_ctx, parse_int, parse_times
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -44,6 +45,11 @@ async def edit_medicine_menu(call: CallbackQuery, session: AsyncSession) -> None
         [
             InlineKeyboardButton(
                 text=get_text(lang, "btn_edit_time"), callback_data=f"edit_field_schedules_{medicine_id}"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text=get_text(lang, "btn_edit_interval"), callback_data=f"edit_field_interval_days_{medicine_id}"
             )
         ],
         [
@@ -119,7 +125,11 @@ async def edit_field_start(call: CallbackQuery, state: FSMContext, session: Asyn
     msg, lang, medicine_id, _ = ctx
     field = "_".join(str(call.data).split("_")[2:-1])
     await state.update_data(medicine_id=medicine_id, field=field, lang=lang)
-    await msg.edit_text(get_text(lang, "edit_enter_new", field=field), parse_mode="HTML")
+    if field == "interval_days":
+        prompt = get_text(lang, "add_interval_custom", max=MAX_INTERVAL_DAYS)
+    else:
+        prompt = get_text(lang, "edit_enter_new", field=field)
+    await msg.edit_text(prompt, parse_mode="HTML")
     await state.set_state(EditMedicine.waiting_value)
 
 
@@ -149,6 +159,18 @@ async def edit_field_save(
             new_total = int((medicine.course_duration / old_count) * new_count)
             await crud.update_medicine_field(session, medicine_id, "course_duration", new_total)
         await crud.update_medicine_schedules(session, medicine_id, parsed_times)
+    elif field == "interval_days":
+        days = parse_int(new_value)
+        if days is None or not 1 <= days <= MAX_INTERVAL_DAYS:
+            await message.answer(get_text(lang, "err_interval", max=MAX_INTERVAL_DAYS), parse_mode="HTML")
+            return
+        medicine = await crud.get_medicine_by_id(session, medicine_id)
+        if medicine:
+            tz = await crud.get_user_timezone(session, message.from_user.id)
+            times = [s.scheduled_time for s in medicine.schedules]
+            anchor = first_intake_date(times, str(tz)) if days > 1 else None
+            await crud.update_medicine_field(session, medicine_id, "interval_days", days)
+            await crud.update_medicine_field(session, medicine_id, "interval_anchor", anchor)
     else:
         final_value: str | int = new_value
         if field in ("course_duration", "stock_amount", "low_stock_threshold"):
@@ -160,7 +182,8 @@ async def edit_field_save(
             if field == "course_duration":
                 medicine = await crud.get_medicine_by_id(session, medicine_id)
                 count = len(medicine.schedules) if medicine and medicine.schedules else 1
-                final_value = val * count
+                interval = medicine.interval_days if medicine else 1
+                final_value = total_doses(val, interval or 1, count)
             else:
                 final_value = val
         await crud.update_medicine_field(session, medicine_id, field, final_value)

@@ -13,6 +13,8 @@ from handlers.medicines import add as add_module
 from handlers.medicines.add import (
     add_duration,
     add_form,
+    add_interval,
+    add_interval_custom,
     add_name,
     add_start,
     add_stock_amount,
@@ -111,20 +113,83 @@ class TestAddNameFormDosage:
         assert (await state.get_data())["form"] == "tablets"
         assert state.state == AddMedicine.dosage
 
-    async def test_add_dosage_advances_to_time(self):
+    async def test_add_dosage_advances_to_interval(self):
         message = _fake_message("200mg")
         state = _FakeState(data={"lang": "en"})
 
         await add_dosage_module_call(message, state)
 
         assert (await state.get_data())["dosage"] == "200mg"
-        assert state.state == AddMedicine.time
+        assert state.state == AddMedicine.interval
 
 
 async def add_dosage_module_call(message, state):
     from handlers.medicines.add import add_dosage
 
     await add_dosage(message, state)
+
+
+class TestAddInterval:
+    async def test_button_stores_interval_and_asks_for_time(self, db_session):
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        call, message = _fake_call(1, "interval_3")
+        state = _FakeState(data={"lang": "en"})
+
+        await add_interval(call, state, db_session)
+
+        assert (await state.get_data())["interval_days"] == 3
+        assert state.state == AddMedicine.time
+        message.edit_text.assert_awaited_once()
+
+    async def test_every_day_button(self, db_session):
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        call, _ = _fake_call(1, "interval_1")
+        state = _FakeState(data={"lang": "en"})
+
+        await add_interval(call, state, db_session)
+
+        assert (await state.get_data())["interval_days"] == 1
+        assert state.state == AddMedicine.time
+
+    async def test_other_button_asks_for_custom_number(self, db_session):
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        call, _ = _fake_call(1, "interval_other")
+        state = _FakeState(data={"lang": "en"})
+
+        await add_interval(call, state, db_session)
+
+        assert state.state == AddMedicine.interval_custom
+        assert "interval_days" not in await state.get_data()
+
+    async def test_out_of_range_button_is_ignored(self, db_session):
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        call, message = _fake_call(1, "interval_999")
+        state = _FakeState(data={"lang": "en"})
+
+        await add_interval(call, state, db_session)
+
+        assert state.state is None
+        message.edit_text.assert_not_awaited()
+
+    async def test_custom_number_accepted(self):
+        message = _fake_message("14")
+        state = _FakeState(data={"lang": "en"})
+
+        await add_interval_custom(message, state)
+
+        assert (await state.get_data())["interval_days"] == 14
+        assert state.state == AddMedicine.time
+
+    async def test_custom_number_rejected(self):
+        for text in ("0", "61", "abc", "-2"):
+            message = _fake_message(text)
+            state = _FakeState(data={"lang": "en"})
+
+            await add_interval_custom(message, state)
+
+            assert "interval_days" not in await state.get_data()
+            assert state.state is None
+            message.answer.assert_awaited_once()
 
 
 class TestAddTime:
@@ -324,6 +389,54 @@ class TestSaveNewMedicine:
         medicines = await crud.get_user_medicines(db_session, 1)
         # 5 days * 2 doses/day = 10 total doses (course_duration)
         assert medicines[0].course_duration == 10
+
+    async def test_every_n_days_counts_intake_days_and_stores_anchor(self, db_session, monkeypatch):
+        monkeypatch.setattr(add_module, "add_reminders_for_medicine", MagicMock())
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        message = _fake_message("irrelevant")
+        state = _FakeState(
+            data={
+                "lang": "en",
+                "name": "Vitamin D",
+                "form": "capsules",
+                "dosage": "1",
+                "time": ["09:00"],
+                "interval_days": 3,
+                "duration": 14,
+                "timezone": "Europe/Kyiv",
+            }
+        )
+
+        await add_module._save_new_medicine(message, state, db_session, MagicMock(), "en", None, None, MagicMock())
+
+        medicine = (await crud.get_user_medicines(db_session, 1))[0]
+        # 14 days, every 3rd day -> days 0, 3, 6, 9, 12 = 5 doses
+        assert medicine.course_duration == 5
+        assert medicine.interval_days == 3
+        assert medicine.interval_anchor is not None
+
+    async def test_daily_course_has_no_anchor(self, db_session, monkeypatch):
+        monkeypatch.setattr(add_module, "add_reminders_for_medicine", MagicMock())
+        await crud.get_or_create_user(db_session, 1, "tester", "Test User")
+        message = _fake_message("irrelevant")
+        state = _FakeState(
+            data={
+                "lang": "en",
+                "name": "Ibuprofen",
+                "form": "tablets",
+                "dosage": "200mg",
+                "time": ["09:00"],
+                "duration": 5,
+                "timezone": "Europe/Kyiv",
+            }
+        )
+
+        await add_module._save_new_medicine(message, state, db_session, MagicMock(), "en", None, None, MagicMock())
+
+        medicine = (await crud.get_user_medicines(db_session, 1))[0]
+        assert medicine.interval_days == 1
+        assert medicine.interval_anchor is None
+        assert medicine.course_duration == 5
 
     async def test_clears_state_after_saving(self, db_session, monkeypatch):
         monkeypatch.setattr(add_module, "add_reminders_for_medicine", MagicMock())

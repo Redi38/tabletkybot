@@ -9,7 +9,7 @@ from locales.texts import get_text
 from services.report_service import get_medicine_stats_summary
 
 from .keyboards import medicine_back_only_kb
-from .utils import _base_ctx
+from .utils import _base_ctx, interval_label
 
 router = Router()
 
@@ -39,6 +39,8 @@ async def list_medicines(call: CallbackQuery, session: AsyncSession) -> None:
     buttons = []
     for med in medicines:
         schedules_str = ", ".join(s.scheduled_time for s in med.schedules)
+        if (med.interval_days or 1) > 1:
+            schedules_str += f" ({interval_label(lang, med.interval_days)})"
         stock_info = get_text(lang, "med_stock_info", amount=med.stock_amount) if med.stock_amount is not None else ""
         remaining_info = get_text(lang, "med_remaining_doses", duration=med.course_duration)
         text += (

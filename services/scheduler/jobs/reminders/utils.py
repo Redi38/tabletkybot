@@ -32,6 +32,12 @@ _manual_reminder_today: dict[tuple[int, int], date_type] = {}
 _MAX_UNACKNOWLEDGED_DAYS = 7
 
 
+def inactivity_limit_days(interval_days: int | None) -> int:
+    """Silence threshold before auto-archive. A medicine taken every N days is expected to be
+    quiet for N-1 days between doses, so those days are added on top of the base limit."""
+    return _MAX_UNACKNOWLEDGED_DAYS + max((interval_days or 1) - 1, 0)
+
+
 def _local_today(tz_name: str) -> date_type:
     try:
         tz = ZoneInfo(tz_name)
@@ -40,27 +46,46 @@ def _local_today(tz_name: str) -> date_type:
     return datetime.now(tz).date()
 
 
-def get_reminder_keyboard(medicine_id: int, schedule_id: int | None, language: str) -> InlineKeyboardMarkup:
+def _is_intake_day(interval_days: int, anchor: date_type | None, today: date_type) -> bool:
+    """Whether `today` (user's local date) falls on the every-N-days grid starting at `anchor`."""
+    if interval_days <= 1 or anchor is None:
+        return True
+    days = (today - anchor).days
+    return days >= 0 and days % interval_days == 0
+
+
+def get_reminder_keyboard(
+    medicine_id: int, schedule_id: int | None, language: str, postpone: bool = False
+) -> InlineKeyboardMarkup:
     # "0" is the sentinel for "no specific schedule" (the one manual-send
     # path where _next_schedule_id_for_today finds nothing left today) —
     # real MedicineSchedule ids start at 1, so it can't collide.
     sched_token = str(schedule_id) if schedule_id is not None else "0"
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=get_text(language, "btn_take"),
+                callback_data=f"take_{medicine_id}_{sched_token}",
+                style="success",
+            ),
+            InlineKeyboardButton(
+                text=get_text(language, "btn_skip"),
+                callback_data=f"skip_{medicine_id}_{sched_token}",
+                style="danger",
+            ),
+        ]
+    ]
+    if postpone:
+        # Only for every-N-days medicines: shift the whole grid to start tomorrow instead of skipping.
+        rows.append(
             [
                 InlineKeyboardButton(
-                    text=get_text(language, "btn_take"),
-                    callback_data=f"take_{medicine_id}_{sched_token}",
-                    style="success",
-                ),
-                InlineKeyboardButton(
-                    text=get_text(language, "btn_skip"),
-                    callback_data=f"skip_{medicine_id}_{sched_token}",
-                    style="danger",
-                ),
+                    text=get_text(language, "btn_postpone"),
+                    callback_data=f"postpone_{medicine_id}_{sched_token}",
+                )
             ]
-        ]
-    )
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _next_grid_slot(sent_at_str: str | None, now: datetime) -> datetime | None:

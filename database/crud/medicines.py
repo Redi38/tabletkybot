@@ -1,6 +1,6 @@
 """CRUD operations for medicines, schedules, and intake records."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +25,8 @@ async def add_medicine(
     course_duration: int,
     stock_amount: int | None = None,
     low_stock_threshold: int | None = 5,
+    interval_days: int = 1,
+    interval_anchor: date | None = None,
 ) -> Medicine:
     """
     Adds a medicine and creates several schedule records.
@@ -38,6 +40,8 @@ async def add_medicine(
         course_duration=course_duration,
         stock_amount=stock_amount,
         low_stock_threshold=low_stock_threshold,
+        interval_days=interval_days,
+        interval_anchor=interval_anchor,
     )
     session.add(medicine)
     await session.flush()

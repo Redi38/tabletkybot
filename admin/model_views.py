@@ -60,6 +60,7 @@ class MedicineAdmin(ModelView, model=Medicine):
         Medicine.name,
         Medicine.dosage,
         Medicine.course_duration,
+        Medicine.interval_days,
         Medicine.stock_amount,
         Medicine.is_active,
     ]
@@ -75,6 +76,7 @@ class MedicineAdmin(ModelView, model=Medicine):
         course_duration=dict(
             validators=[NumberRange(min=1, message="Course duration (doses) must be a number greater than 0")]
         ),
+        interval_days=dict(validators=[NumberRange(min=1, message="Days between doses must be 1 or more")]),
         stock_amount=dict(validators=[NumberRange(min=0, message="Stock must be >= 0 (or left empty)")]),
         low_stock_threshold=dict(validators=[NumberRange(min=0, message="Threshold must be >= 0 (or left empty)")]),
     )

@@ -89,3 +89,24 @@ class TestInitDb:
         _, kwargs = mock_sessionmaker.call_args
         assert kwargs["bind"] is engine
         assert kwargs["expire_on_commit"] is False
+
+
+class TestAddMissingColumnsForIntervals:
+    def test_adds_interval_columns_to_an_old_medicines_table(self):
+        from sqlalchemy import create_engine, inspect, text
+
+        from database.db import _add_missing_columns
+
+        engine = create_engine("sqlite://")
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE prescriptions (id INTEGER PRIMARY KEY, last_reminder_message_id BIGINT)"))
+            conn.execute(text("CREATE TABLE medicines (id INTEGER PRIMARY KEY, name TEXT)"))
+            conn.execute(text("INSERT INTO medicines (id, name) VALUES (1, 'old')"))
+
+            _add_missing_columns(conn)
+            _add_missing_columns(conn)  # idempotent
+
+            columns = {c["name"] for c in inspect(conn).get_columns("medicines")}
+            assert {"interval_days", "interval_anchor"} <= columns
+            # existing rows keep behaving as "every day"
+            assert conn.execute(text("SELECT interval_days FROM medicines WHERE id = 1")).scalar_one() == 1

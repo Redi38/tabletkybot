@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from locales.texts import user_lang
 
 from .send import _archive_for_inactivity
-from .utils import _MAX_UNACKNOWLEDGED_DAYS
+from .utils import _MAX_UNACKNOWLEDGED_DAYS, inactivity_limit_days
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,8 @@ async def sweep_inactive_medicines(bot: Bot, session_factory: async_sessionmaker
     archived = 0
     for medicine, user, last_activity_at in stale:
         days_inactive = (now.replace(tzinfo=None) - last_activity_at).days
+        if days_inactive < inactivity_limit_days(medicine.interval_days):
+            continue
         await _archive_for_inactivity(
             bot,
             user.id,

@@ -50,3 +50,17 @@ def track_stock_kb(language: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def interval_kb(language: str = DEFAULT_LANG) -> InlineKeyboardMarkup:
+    def btn(days: int) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text=get_text(language, f"btn_interval_{days}"), callback_data=f"interval_{days}")
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [btn(1)],
+            [btn(2), btn(3)],
+            [btn(7)],
+            [InlineKeyboardButton(text=get_text(language, "btn_interval_other"), callback_data="interval_other")],
+        ]
+    )

@@ -8,6 +8,8 @@ from database import crud
 from database.models import Medicine
 from locales.texts import get_text
 
+MAX_INTERVAL_DAYS = 60
+
 
 def is_valid_time(time_str: str) -> bool:
     try:
@@ -24,6 +26,15 @@ def parse_times(times_str: str) -> list[str] | None:
     raw = [t.strip() for t in times_str.replace(";", ",").split(",")]
     valid = [t for t in raw if is_valid_time(t)]
     return valid if valid and len(valid) == len(raw) else None
+
+
+def interval_label(lang: str, interval_days: int) -> str:
+    """Human-readable "how often": every day / weekly / every N days."""
+    if interval_days <= 1:
+        return get_text(lang, "interval_every_day")
+    if interval_days == 7:
+        return get_text(lang, "interval_weekly")
+    return get_text(lang, "interval_every_n", n=interval_days)
 
 
 def parse_int(val_str: str) -> int | None:

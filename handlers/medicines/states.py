@@ -7,6 +7,8 @@ class AddMedicine(StatesGroup):
     name = State()
     form = State()
     dosage = State()
+    interval = State()
+    interval_custom = State()
     time = State()
     duration = State()
     timezone = State()
