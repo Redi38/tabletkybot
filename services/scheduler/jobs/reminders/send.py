@@ -8,6 +8,7 @@ reminder firing after an unacknowledged empty-stock alert can auto-archive
 the medicine instead of sending a normal dose reminder).
 """
 
+import asyncio
 import logging
 from datetime import date, datetime
 from datetime import timezone as dt_timezone
@@ -38,6 +39,9 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Pauses (seconds) before the 2nd and 3rd attempt to delete the previous reminder.
+_DELETE_RETRY_DELAYS = (2, 5)
 
 
 async def _archive_for_inactivity(
@@ -244,6 +248,36 @@ async def send_reminder(
         logger.error(f"Error sending reminder to user {chat_id}: {e}")
 
 
+async def _delete_previous_reminder(
+    bot: Bot, chat_id: int, medicine_id: int, schedule_id: int | None, message_id: int
+) -> bool:
+    """
+    Deletes the previous reminder, retrying on transient Telegram/network
+    errors. Returns True if it is safe to send a replacement. On False the
+    pending state is left untouched, so the next hourly run tries again.
+    """
+    attempts = len(_DELETE_RETRY_DELAYS) + 1
+    for attempt, delay in enumerate((0, *_DELETE_RETRY_DELAYS), start=1):
+        if delay:
+            await asyncio.sleep(delay)
+            # The user may have pressed Taken/Skip while we were waiting.
+            current = await _get_pending_reminder(chat_id, medicine_id, schedule_id)
+            if not current or current["message_id"] != message_id:
+                return False
+        try:
+            await bot.delete_message(chat_id=chat_id, message_id=message_id)
+            return True
+        except TelegramBadRequest, TelegramForbiddenError:
+            # Already gone / can't be deleted, or the bot is blocked (the
+            # following send_message records that).
+            return True
+        except Exception as e:
+            logger.warning(f"Failed to delete the previous reminder {message_id} (attempt {attempt}/{attempts}): {e}")
+
+    logger.warning(f"Keeping reminder {message_id} for {chat_id}, will retry on the next run")
+    return False
+
+
 async def send_repeat_reminder(
     bot: Bot,
     medicine_id: int,
@@ -306,12 +340,10 @@ async def send_repeat_reminder(
             )
             return
 
-    try:
-        await bot.delete_message(chat_id=chat_id, message_id=pending["message_id"])
-    except TelegramBadRequest:
-        pass
-    except Exception as e:
-        logger.warning(f"Failed to delete the previous reminder {pending['message_id']}: {e}")
+    # Never send a replacement while the previous message may still be in the
+    # chat: it would stay there forever, with working buttons.
+    if not await _delete_previous_reminder(bot, chat_id, medicine_id, schedule_id, pending["message_id"]):
+        return
 
     try:
         sent = await bot.send_message(

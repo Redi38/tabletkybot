@@ -10,6 +10,14 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from services.scheduler import jobs as scheduler_jobs_module
 
+_PENDING = {
+    "message_id": 555,
+    "medicine_name": "Aspirin",
+    "course_duration": 5,
+    "language": "en",
+    "timezone": "Europe/Kyiv",
+}
+
 
 class TestSendRepeatReminder:
     """
@@ -72,21 +80,36 @@ class TestSendRepeatReminder:
 
 
 class TestSendRepeatReminderFailurePaths:
-    async def test_survives_a_delete_message_error_that_is_not_bad_request(self, mock_redis, mock_bot):
-        pending = {
-            "message_id": 555,
-            "medicine_name": "Aspirin",
-            "course_duration": 5,
-            "language": "en",
-            "timezone": "Europe/Kyiv",
-        }
-        mock_redis.get = AsyncMock(return_value=json.dumps(pending))
+    async def test_keeps_the_old_reminder_when_delete_keeps_failing(self, mock_redis, mock_bot):
+        mock_redis.get = AsyncMock(return_value=json.dumps(_PENDING))
         mock_bot.delete_message.side_effect = RuntimeError("network blip")
-        mock_bot.send_message.return_value.message_id = 777
 
-        await scheduler_jobs_module.send_repeat_reminder(mock_bot, medicine_id=1, chat_id=100)
+        with patch("asyncio.sleep", AsyncMock()):
+            await scheduler_jobs_module.send_repeat_reminder(mock_bot, medicine_id=1, chat_id=100)
 
+        assert mock_bot.delete_message.await_count == 3
+        mock_bot.send_message.assert_not_awaited()
+        mock_redis.set.assert_not_awaited()
+
+    async def test_sends_a_replacement_once_a_retry_succeeds(self, mock_redis, mock_bot):
+        mock_redis.get = AsyncMock(return_value=json.dumps(_PENDING))
+        mock_bot.delete_message.side_effect = [RuntimeError("network blip"), True]
+
+        with patch("asyncio.sleep", AsyncMock()):
+            await scheduler_jobs_module.send_repeat_reminder(mock_bot, medicine_id=1, chat_id=100)
+
+        assert mock_bot.delete_message.await_count == 2
         mock_bot.send_message.assert_awaited_once()
+
+    async def test_stops_if_the_user_answers_between_retries(self, mock_redis, mock_bot):
+        mock_redis.get = AsyncMock(side_effect=[json.dumps(_PENDING), None])
+        mock_bot.delete_message.side_effect = RuntimeError("network blip")
+
+        with patch("asyncio.sleep", AsyncMock()):
+            await scheduler_jobs_module.send_repeat_reminder(mock_bot, medicine_id=1, chat_id=100)
+
+        mock_bot.delete_message.assert_awaited_once()
+        mock_bot.send_message.assert_not_awaited()
 
     async def test_survives_a_send_message_failure(self, mock_redis, mock_bot):
         pending = {
