@@ -43,9 +43,9 @@
                         <table class="table table-vcenter card-table">
                             <thead>
                                 <tr>
-                                    <th>User</th>
-                                    <th>Medicine</th>
-                                    <th>Sent at (UTC)</th>
+                                    <th data-sort="user" role="button">User <span></span></th>
+                                    <th data-sort="medicine" role="button">Medicine <span></span></th>
+                                    <th data-sort="sent" role="button">Sent at (UTC) <span></span></th>
                                 </tr>
                             </thead>
                             <tbody id="reminders-body">
@@ -62,6 +62,47 @@
 
 <script>
 let autoRefreshInterval = null;
+let jobs = [];
+let sortKey = null;
+let sortDir = 1;
+
+const sortValues = {
+    user: job => String(job.user_name ?? job.chat_id),
+    medicine: job => job.medicine_name ?? '',
+    sent: job => job.sent_at ? new Date(job.sent_at).getTime() : 0,
+};
+
+function renderJobs() {
+    const rows = [...jobs];
+    if (sortKey) {
+        const value = sortValues[sortKey];
+        rows.sort((a, b) => {
+            const x = value(a), y = value(b);
+            return sortDir * (typeof x === 'number' ? x - y : x.localeCompare(y, undefined, { numeric: true }));
+        });
+    }
+    document.querySelectorAll('th[data-sort]').forEach(th => {
+        th.querySelector('span').textContent = th.dataset.sort === sortKey ? (sortDir === 1 ? '↑' : '↓') : '';
+    });
+
+    const now = new Date();
+    document.getElementById('reminders-body').innerHTML = rows.map(job => {
+        const sentAt = job.sent_at ? new Date(job.sent_at) : null;
+        const longAgo = sentAt && (now - sentAt) > 60 * 60 * 1000; // over an hour with no response
+        const sentAtStr = sentAt ? sentAt.toISOString().replace('T', ' ').slice(0, 19) : '—';
+        return `<tr>
+            <td>${job.user_name ?? job.chat_id}</td>
+            <td>${job.medicine_name ?? '—'}</td>
+            <td class="${longAgo ? 'sent-long-ago' : ''}">${sentAtStr}</td>
+        </tr>`;
+    }).join('');
+}
+
+document.querySelectorAll('th[data-sort]').forEach(th => th.addEventListener('click', () => {
+    sortDir = th.dataset.sort === sortKey ? -sortDir : 1;
+    sortKey = th.dataset.sort;
+    if (jobs.length) renderJobs();
+}));
 
 async function loadReminders() {
     const body = document.getElementById('reminders-body');
@@ -82,21 +123,13 @@ async function loadReminders() {
         }
 
         countBadge.textContent = data.count + ' waiting for a response';
+        jobs = [];
 
         if (data.jobs.length === 0) {
             body.innerHTML = '<tr><td colspan="3" class="reminders-empty">No reminders currently awaiting a response</td></tr>';
         } else {
-            const now = new Date();
-            body.innerHTML = data.jobs.map(job => {
-                const sentAt = job.sent_at ? new Date(job.sent_at) : null;
-                const longAgo = sentAt && (now - sentAt) > 60 * 60 * 1000; // over an hour with no response
-                const sentAtStr = sentAt ? sentAt.toISOString().replace('T', ' ').slice(0, 19) : '—';
-                return `<tr>
-                    <td>${job.user_name ?? job.chat_id}</td>
-                    <td>${job.medicine_name ?? '—'}</td>
-                    <td class="${longAgo ? 'sent-long-ago' : ''}">${sentAtStr}</td>
-                </tr>`;
-            }).join('');
+            jobs = data.jobs;
+            renderJobs();
         }
 
         status.textContent = `Updated at ${new Date().toLocaleTimeString()}`;

@@ -243,18 +243,21 @@
                     {% for name in model_view._list_prop_names %}
                     {% set label = model_view._column_labels.get(name, name) %}
                     <th>
-                      {% if name in model_view._sort_fields %}
-                      {% if request.query_params.get("sortBy") == name and request.query_params.get("sort") == "asc" %}
+                      {# Relation columns sort by a dotted path, e.g. "user" -> "user.full_name" #}
+                      {% set sort = namespace(key=None) %}
+                      {% for field in model_view._sort_fields if field.split(".")[0] == name %}{% set sort.key = field %}{% endfor %}
+                      {% if sort.key %}
+                      {% if request.query_params.get("sortBy") == sort.key and request.query_params.get("sort") == "asc" %}
                       <a href="{{ request.url.include_query_params(sort='desc') }}"><i class="fa-solid fa-arrow-up"></i>
                         {{
                         label }}</a>
-                      {% elif request.query_params.get("sortBy") == name and request.query_params.get("sort") == "desc"
+                      {% elif request.query_params.get("sortBy") == sort.key and request.query_params.get("sort") == "desc"
                       %}
                       <a href="{{ request.url.include_query_params(sort='asc') }}"><i
                           class="fa-solid fa-arrow-down"></i> {{ label
                         }}</a>
                       {% else %}
-                      <a href="{{ request.url.include_query_params(sortBy=name, sort='asc') }}">{{ label }}</a>
+                      <a href="{{ request.url.include_query_params(sortBy=sort.key, sort='asc') }}">{{ label }}</a>
                       {% endif %}
                       {% else %}
                       {{ label }}

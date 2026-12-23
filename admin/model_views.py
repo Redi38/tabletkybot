@@ -30,6 +30,16 @@ class UserAdmin(ModelView, model=User):
         User.is_blocked,
         User.created_at,
     ]
+    column_sortable_list = [
+        "id",
+        "full_name",
+        "username",
+        "language",
+        "timezone",
+        "repeat_reminders_enabled",
+        "is_blocked",
+        "created_at",
+    ]
 
     column_searchable_list = ["full_name", "username"]
     column_filters = [
@@ -63,6 +73,15 @@ class MedicineAdmin(ModelView, model=Medicine):
         Medicine.interval_days,
         Medicine.stock_amount,
         Medicine.is_active,
+    ]
+    column_sortable_list = [
+        "id",
+        "user.full_name",
+        "dosage",
+        "course_duration",
+        "interval_days",
+        "stock_amount",
+        "is_active",
     ]
 
     column_searchable_list = ["form", "user.full_name", "user.username"]
@@ -116,6 +135,7 @@ class MedicineScheduleAdmin(ModelView, model=MedicineSchedule):
     name_plural = "Intake Schedules"
     icon = "fa-solid fa-clock"
     column_list = [MedicineSchedule.id, MedicineSchedule.medicine, MedicineSchedule.scheduled_time]
+    column_sortable_list = ["id", "medicine.id", "scheduled_time"]
 
     column_searchable_list = ["scheduled_time"]
 
@@ -146,6 +166,7 @@ class MedicineRecordAdmin(ModelView, model=MedicineRecord):
         MedicineRecord.taken_at,
         MedicineRecord.remaining_days,
     ]
+    column_sortable_list = ["id", "medicine.id", "status", "taken_at", "remaining_days"]
     column_default_sort = ("taken_at", True)
     column_filters = [StaticValuesFilter(MedicineRecord.status, values=[("taken", "Taken"), ("skipped", "Skipped")])]
 
@@ -176,6 +197,18 @@ class PrescriptionAdmin(ModelView, model=Prescription):
         Prescription.reminder_days_before,
         Prescription.reminder_sent,
         Prescription.is_active,
+    ]
+    column_sortable_list = [
+        "id",
+        "user.full_name",
+        "valid_from",
+        "expires_at",
+        "max_quantity",
+        "purchased_quantity",
+        "is_fully_purchased",
+        "reminder_days_before",
+        "reminder_sent",
+        "is_active",
     ]
     column_searchable_list = ["medicine_name", "user.full_name"]
     column_default_sort = ("expires_at", False)
