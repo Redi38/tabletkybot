@@ -10,9 +10,14 @@ other module in this package already does at real runtime) avoids it.
 """
 
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import urlencode
+
+from sqlalchemy.ext.asyncio import async_sessionmaker
+from starlette.requests import Request
 
 from admin.app import app  # noqa: F401 — import order matters, see module docstring
 from admin.model_views import MedicineAdmin, MedicineScheduleAdmin
+from database.models import Medicine, MedicineSchedule
 
 
 class TestMedicineAdminHooks:
@@ -119,3 +124,28 @@ class TestSendReminderNowAction:
 
         assert mock_notify.await_count == 2
         assert response.status_code == 303
+
+
+class TestMedicineScheduleAdminSearch:
+    async def _search(self, db_session, term):
+        for med_id, name, time in [(1, "Мальтофер", "09:00"), (2, "Aspirin", "21:30")]:
+            db_session.add(Medicine(id=med_id, user_id=1, name=name, dosage="1"))
+            db_session.add(MedicineSchedule(medicine_id=med_id, scheduled_time=time))
+        await db_session.commit()
+
+        view = MedicineScheduleAdmin()
+        view.session_maker = async_sessionmaker(db_session.bind, expire_on_commit=False)
+        view.is_async = True
+        request = Request({"type": "http", "query_string": urlencode({"search": term}).encode(), "headers": []})
+        page = await view.list(request)
+        assert page.count == len(page.rows)
+        return [row.medicine_id for row in page.rows]
+
+    async def test_matches_encrypted_medicine_name_case_insensitively(self, db_session):
+        assert await self._search(db_session, "мальто") == [1]
+
+    async def test_still_matches_scheduled_time(self, db_session):
+        assert await self._search(db_session, "21:3") == [2]
+
+    async def test_no_match_returns_nothing(self, db_session):
+        assert await self._search(db_session, "zzz") == []

@@ -3,6 +3,7 @@
 from datetime import datetime, timezone
 
 from sqlalchemy import select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import User
@@ -28,7 +29,16 @@ async def get_or_create_user(
 
     new_user = User(id=user_id, username=username, full_name=full_name)
     session.add(new_user)
-    await session.flush()
+    try:
+        await session.flush()
+    except IntegrityError:
+        # A concurrent update (e.g. /start sent twice) created the user first.
+        # Nothing else has been written for a brand-new user, so rollback is safe.
+        await session.rollback()
+        existing = await _get_user(session, user_id)
+        if existing is None:
+            raise
+        return existing
     await session.refresh(new_user)
     return new_user
 

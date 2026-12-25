@@ -3,6 +3,8 @@
 See the `db_session` fixture in conftest.py.
 """
 
+from unittest.mock import MagicMock
+
 import database.crud as crud
 
 
@@ -80,3 +82,23 @@ class TestUsers:
         # Should silently no-op and report the "still on" default rather than raising
         result = await crud.toggle_repeat_reminders(db_session, 999)
         assert result is True
+
+    async def test_get_or_create_user_survives_concurrent_insert(self, db_session, monkeypatch):
+        await crud.get_or_create_user(db_session, 42, "u", "First")
+        await db_session.commit()
+        db_session.expunge_all()
+
+        # Make the first lookup miss, as if the other update had not committed yet.
+        real_execute = db_session.execute
+        miss = MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+        calls = iter([miss])
+
+        async def execute(*args, **kwargs):
+            return next(calls, None) or await real_execute(*args, **kwargs)
+
+        monkeypatch.setattr(db_session, "execute", execute)
+
+        user = await crud.get_or_create_user(db_session, 42, "u", "Second")
+
+        assert user.full_name == "First"
+        await db_session.commit()

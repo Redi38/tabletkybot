@@ -4,9 +4,13 @@ filtered, searched, validated, and edited in the admin panel.
 """
 
 import logging
+from contextvars import ContextVar
 
 from sqladmin import ModelView, action
 from sqladmin.filters import BooleanFilter, StaticValuesFilter
+from sqladmin.pagination import Pagination
+from sqlalchemy import Select, or_, select
+from starlette.requests import Request
 from starlette.responses import RedirectResponse
 from wtforms.validators import AnyOf, DataRequired, Length, NumberRange, Regexp
 
@@ -14,6 +18,9 @@ from admin.sync import notify_bot
 from database.models import Medicine, MedicineRecord, MedicineSchedule, Prescription, User
 
 logger = logging.getLogger(__name__)
+
+# Medicine ids matching the current request's search term (see MedicineScheduleAdmin).
+_searched_medicine_ids: ContextVar[tuple[int, ...]] = ContextVar("searched_medicine_ids", default=())
 
 
 class UserAdmin(ModelView, model=User):
@@ -138,6 +145,32 @@ class MedicineScheduleAdmin(ModelView, model=MedicineSchedule):
     column_sortable_list = ["id", "medicine.id", "scheduled_time"]
 
     column_searchable_list = ["scheduled_time"]
+
+    def search_placeholder(self) -> str:
+        return "medicine name, scheduled_time"
+
+    async def list(self, request: Request) -> Pagination:
+        # Medicine.name is encrypted in the DB, so SQL LIKE can't match it:
+        # decrypt and match here, then let search_query filter by id.
+        term = request.query_params.get("search", "").casefold()
+        ids: tuple[int, ...] = ()
+        if term:
+            medicines = await self._run_query(select(Medicine))
+            ids = tuple(m.id for m in medicines if term in m.name.casefold())
+
+        token = _searched_medicine_ids.set(ids)
+        try:
+            return await super().list(request)
+        finally:
+            _searched_medicine_ids.reset(token)
+
+    def search_query(self, stmt: Select, term: str) -> Select:
+        return stmt.filter(
+            or_(
+                MedicineSchedule.scheduled_time.ilike(f"%{term}%"),
+                MedicineSchedule.medicine_id.in_(_searched_medicine_ids.get()),
+            )
+        )
 
     form_args = dict(
         scheduled_time=dict(
