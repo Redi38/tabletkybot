@@ -5,10 +5,13 @@ Tests for services/scheduler/jobs/reminders.py: send_reminder()'s manual
 """
 
 from datetime import timedelta
+from unittest.mock import MagicMock
 
 import pytest
+from aiogram.exceptions import TelegramNetworkError
 
 from services.scheduler import jobs as scheduler_jobs_module
+from services.scheduler.jobs.reminders import send as send_module
 from services.scheduler.jobs.reminders.utils import _is_intake_day
 from tests.services.scheduler.jobs.reminders._helpers import _FakeSessionFactory
 
@@ -246,3 +249,56 @@ class TestPostponeButtonOnReminders:
 
     async def test_daily_reminder_does_not(self, mock_redis, mock_bot, db_session):
         assert await self._fire(mock_bot, db_session, interval_days=1) == ["take", "skip"]
+
+
+def _network_error(message: str) -> TelegramNetworkError:
+    return TelegramNetworkError(method=MagicMock(), message=message)
+
+
+class TestSendRetry:
+    """A dose reminder must survive a short failure to connect to Telegram."""
+
+    @pytest.fixture(autouse=True)
+    def _no_delays(self, monkeypatch):
+        monkeypatch.setattr(send_module, "_SEND_RETRY_DELAYS", (0, 0))
+
+    async def _send(self, bot):
+        await scheduler_jobs_module.send_reminder(
+            bot=bot,
+            medicine_id=42,
+            medicine_name="Ibuprofen",
+            chat_id=1,
+            course_duration=5,
+            language="en",
+            schedule_id=1,
+        )
+
+    def _repeat_job(self):
+        return scheduler_jobs_module.scheduler.get_job("repeat_42_1_1")
+
+    async def test_connection_error_is_retried_until_sent(self, mock_redis, mock_bot):
+        error = _network_error("ClientConnectorError: Connection reset by peer")
+        mock_bot.send_message.side_effect = [error, error, MagicMock(message_id=1000)]
+
+        await self._send(mock_bot)
+
+        assert mock_bot.send_message.await_count == 3
+        mock_redis.set.assert_awaited()
+        assert self._repeat_job() is not None
+
+    async def test_gives_up_after_three_attempts(self, mock_redis, mock_bot):
+        mock_bot.send_message.side_effect = _network_error("ClientConnectorError: Connection reset by peer")
+
+        await self._send(mock_bot)
+
+        assert mock_bot.send_message.await_count == 3
+        mock_redis.set.assert_not_awaited()
+        assert self._repeat_job() is None
+
+    async def test_timeout_is_not_retried(self, mock_redis, mock_bot):
+        # Telegram may already have delivered the message: a retry could duplicate it.
+        mock_bot.send_message.side_effect = _network_error("Request timeout error")
+
+        await self._send(mock_bot)
+
+        assert mock_bot.send_message.await_count == 1

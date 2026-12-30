@@ -14,7 +14,7 @@ from datetime import date, datetime
 from datetime import timezone as dt_timezone
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from locales.texts import get_text
@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 
 # Pauses (seconds) before the 2nd and 3rd attempt to delete the previous reminder.
 _DELETE_RETRY_DELAYS = (2, 5)
+# Pauses (seconds) before the 2nd and 3rd attempt to send a dose reminder.
+_SEND_RETRY_DELAYS = (2, 5)
 
 
 async def _archive_for_inactivity(
@@ -81,6 +83,25 @@ async def _archive_for_inactivity(
         await _handle_user_blocked(chat_id, session_factory)
     except Exception as e:
         logger.error(f"Error sending inactivity auto-archive notification to {chat_id}: {e}")
+
+
+async def _send_with_retry(bot: Bot, chat_id: int, **kwargs):
+    """
+    send_message that retries when the connection to Telegram could not be
+    opened (ClientConnectorError): the request never left, so sending it again
+    cannot create a duplicate. Other network errors (e.g. a timeout) are raised
+    at once, because Telegram may already have delivered the message.
+    """
+    attempts = len(_SEND_RETRY_DELAYS) + 1
+    for attempt, delay in enumerate(_SEND_RETRY_DELAYS, start=1):
+        try:
+            return await bot.send_message(chat_id=chat_id, **kwargs)
+        except TelegramNetworkError as e:
+            if "ClientConnectorError" not in e.message:
+                raise
+            logger.warning(f"Failed to send a reminder to {chat_id} (attempt {attempt}/{attempts}): {e}")
+            await asyncio.sleep(delay)
+    return await bot.send_message(chat_id=chat_id, **kwargs)
 
 
 async def send_reminder(
@@ -196,8 +217,9 @@ async def send_reminder(
         return
 
     try:
-        sent = await bot.send_message(
-            chat_id=chat_id,
+        sent = await _send_with_retry(
+            bot,
+            chat_id,
             text=get_text(language, "remind_text", name=medicine_name, days=course_duration),
             reply_markup=get_reminder_keyboard(medicine_id, schedule_id, language, postpone=interval_days > 1),
             parse_mode="HTML",
